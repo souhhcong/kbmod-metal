@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,7 +24,7 @@ namespace search {
 
 static_assert(sizeof(Trajectory) == 28, "Trajectory must match the struct in search_kernels.metal");
 static_assert(sizeof(MetalPsiPhiInfo) == 40, "MetalPsiPhiInfo must have no hidden padding");
-static_assert(sizeof(MetalSearchParams) == 88, "MetalSearchParams must have no hidden padding");
+static_assert(sizeof(MetalSearchParams) == 96, "MetalSearchParams must have no hidden padding");
 static_assert(sizeof(MetalGatherParams) == 48, "MetalGatherParams must have no hidden padding");
 
 namespace {
@@ -104,6 +105,50 @@ MetalPsiPhiInfo make_psi_phi_info(const PsiPhiArrayMeta& meta) {
 }
 
 inline uint64_t round_up_to_block(uint64_t value) { return (value + BLOCK - 1) / BLOCK * BLOCK; }
+
+// Put the indices of trajectories in an order where each block of them has similar velocities, by
+// recursively splitting the list in half along the direction in which it is the most spread out.
+//
+// A block that is spread over rows reads from more places in memory than one that is spread over
+// columns, because the pixels in a row are next to each other, both for the block and for the
+// neighboring starting pixels that the GPU evaluates with it. So a distance in y counts for more.
+// The speed does not depend much on the exact weight.
+void group_by_velocity(const Trajectory* trajectories, uint32_t* first, uint32_t* last) {
+    constexpr float ROW_WEIGHT = 4.0f;
+    const uint64_t num_blocks = round_up_to_block(last - first) / BLOCK;
+    if (num_blocks <= 1) return;
+
+    // Values that are not finite cannot be ordered.
+    auto get_vx = [trajectories](uint32_t i) {
+        return std::isfinite(trajectories[i].vx) ? trajectories[i].vx : 0.0f;
+    };
+    auto get_vy = [trajectories](uint32_t i) {
+        return std::isfinite(trajectories[i].vy) ? trajectories[i].vy : 0.0f;
+    };
+    auto split = [&](auto get_value) {
+        uint32_t* middle = first + num_blocks / 2 * BLOCK;
+        std::nth_element(first, middle, last, [&](uint32_t a, uint32_t b) {
+            const float value_a = get_value(a);
+            const float value_b = get_value(b);
+            return (value_a != value_b) ? (value_a < value_b) : (a < b);
+        });
+        group_by_velocity(trajectories, first, middle);
+        group_by_velocity(trajectories, middle, last);
+    };
+
+    float vx_min = INFINITY, vx_max = -INFINITY, vy_min = INFINITY, vy_max = -INFINITY;
+    for (const uint32_t* i = first; i < last; ++i) {
+        vx_min = std::min(vx_min, get_vx(*i));
+        vx_max = std::max(vx_max, get_vx(*i));
+        vy_min = std::min(vy_min, get_vy(*i));
+        vy_max = std::max(vy_max, get_vy(*i));
+    }
+    if (vx_max - vx_min > ROW_WEIGHT * (vy_max - vy_min)) {
+        split(get_vx);
+    } else {
+        split(get_vy);
+    }
+}
 
 // Fill in the tables of pixel offsets for a batch of trajectories, in the layout
 // that search_trajectories describes.
@@ -265,7 +310,11 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
     if (!trj_to_search.on_gpu()) trj_to_search.move_to_gpu();
     if (!results.on_gpu()) results.move_to_gpu();
     const uint64_t num_trajectories = trj_to_search.get_size();
-    Trajectory* candidates = trj_to_search.get_gpu_list_ptr();
+    if (num_trajectories > static_cast<uint64_t>(INT32_MAX)) {
+        throw std::runtime_error("Too many trajectories for the GPU search: " +
+                                 std::to_string(num_trajectories));
+    }
+    const Trajectory* candidates = trj_to_search.get_gpu_list_ptr();
     if (candidates == nullptr) throw std::runtime_error("Invalid test list pointer.");
     if (results.get_gpu_list_ptr() == nullptr) throw std::runtime_error("Invalid result list pointer.");
 
@@ -297,11 +346,18 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
     const metal::BufferRef result_list =
             metal::find_buffer(results.get_gpu_list_ptr(), expected_results * sizeof(Trajectory));
 
-    // The tables of pixel offsets for the current batch, which the host refills between dispatches.
+    std::vector<uint32_t> order(num_trajectories);
+    std::iota(order.begin(), order.end(), 0);
+    group_by_velocity(candidates, order.data(), order.data() + num_trajectories);
+
+    // The current batch of trajectories and its tables of pixel offsets, which the host refills
+    // between dispatches.
     const uint64_t max_batch = std::min(num_trajectories, MAX_BATCH_TRAJECTORIES);
+    GPUArray<Trajectory> batch(max_batch, true);
     const uint64_t table_size = round_up_to_block(max_batch) / BLOCK * num_times;
     GPUArray<MetalBlockPixels> pixels(table_size, true);
     GPUArray<MetalBlockOffsets> offsets(table_size, true);
+    const metal::BufferRef batch_list = metal::find_buffer(batch.get_ptr(), batch.get_memory_size());
     const metal::BufferRef pixel_table = metal::find_buffer(pixels.get_ptr(), pixels.get_memory_size());
     const metal::BufferRef offset_table = metal::find_buffer(offsets.get_ptr(), offsets.get_memory_size());
     const double* times = psi_phi_array.get_gpu_time_array_ptr();
@@ -340,11 +396,15 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
             const uint64_t count = std::min(round_up_to_block(batch_size), num_trajectories - first);
             args.num_trajectories = static_cast<uint32_t>(count);
             args.is_first_batch = (first == 0);
+            args.is_last_batch = (first + count == num_trajectories);
 
-            fill_offset_tables(candidates + first, count, times, num_times, x_middle, y_middle, meta.width,
+            for (uint64_t i = 0; i < count; ++i) {
+                Trajectory& trj = batch.get_ptr()[i];
+                trj = candidates[order[first + i]];
+                trj.x = static_cast<int>(order[first + i]);  // The kernel uses this to break ties.
+            }
+            fill_offset_tables(batch.get_ptr(), count, times, num_times, x_middle, y_middle, meta.width,
                                pixels.get_ptr(), offsets.get_ptr());
-            const metal::BufferRef batch =
-                    metal::find_buffer(candidates + first, count * sizeof(Trajectory));
 
             const double seconds = metal::run_kernel(
                     "search", pipeline, MTLSizeMake(search_width, rows, 1), threadgroup,
@@ -353,7 +413,7 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
                       [encoder setBuffer:psi_phi.buffer offset:psi_phi.offset atIndex:1];
                       [encoder setBuffer:pixel_table.buffer offset:pixel_table.offset atIndex:2];
                       [encoder setBuffer:offset_table.buffer offset:offset_table.offset atIndex:3];
-                      [encoder setBuffer:batch.buffer offset:batch.offset atIndex:4];
+                      [encoder setBuffer:batch_list.buffer offset:batch_list.offset atIndex:4];
                       [encoder setBuffer:result_list.buffer offset:result_list.offset atIndex:5];
                     });
             first += count;

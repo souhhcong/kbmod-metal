@@ -124,20 +124,33 @@ class TestMetalSearch(unittest.TestCase):
             host = search.search_linear_trajectory(res.x, res.y, res.vx, res.vy, True)
             self.assertEqual((res.lh, res.flux, res.obs_count), (host.lh, host.flux, host.obs_count))
 
+    def _best_results(self, search, trjs, count, on_gpu):
+        """The likelihood and place in the list of the best results of each pixel."""
+        place = {(trj.vx, trj.vy): i for i, trj in enumerate(trjs)}
+        self.assertEqual(len(place), len(trjs))
+        search.set_results_per_pixel(count)
+        search.search_all(trjs, on_gpu)
+        results = search.get_results_view()
+        places = [place[velocity] for velocity in zip(results["vx"].tolist(), results["vy"].tolist())]
+        order = np.lexsort((places, -results["lh"], results["x"], results["y"]))
+        return results["lh"][order].reshape(-1, count), np.array(places)[order].reshape(-1, count)
+
     def test_many_trajectories(self):
         # Use more trajectories than fit in one dispatch and keep only the best few, so
-        # each dispatch has to merge its results with those of the previous ones.
+        # each dispatch has to merge its results with those of the previous ones. The host also
+        # changes the order of the trajectories, but the first ones in the list have to win ties.
         search = _make_search(6, 8, 9)
         trjs = _velocity_grid(95)
         self.assertGreater(len(trjs), 2 * 4096)
-        search.set_results_per_pixel(3)
-        search.search_all(trjs, True)
-        best = np.sort(search.get_results_view(), order=["y", "x", "lh"])["lh"].reshape(8, 9, 3)
+        trjs = [trjs[i] for i in np.random.default_rng(5).permutation(len(trjs))]
 
-        search.set_results_per_pixel(len(trjs))
-        search.search_all(trjs, False)
-        every = np.sort(search.get_results_view(), order=["y", "x", "lh"])["lh"].reshape(8, 9, -1)
-        np.testing.assert_array_equal(best, every[:, :, -3:])
+        every_lh, every_place = self._best_results(search, trjs, len(trjs), False)
+        self.assertGreater(np.count_nonzero(every_lh[:, 2] == every_lh[:, 3]), 0)
+        for count in (1, 3):
+            with self.subTest(results_per_pixel=count):
+                lh, place = self._best_results(search, trjs, count, True)
+                np.testing.assert_array_equal(lh, every_lh[:, :count])
+                np.testing.assert_array_equal(place, every_place[:, :count])
 
     def test_many_rows(self):
         # A dispatch is limited to 2^26 pixel reads per trajectory, so these bounds need two. The

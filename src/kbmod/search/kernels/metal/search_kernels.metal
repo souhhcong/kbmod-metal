@@ -327,10 +327,18 @@ inline void sum_trajectory_block(constant MetalPsiPhiInfo& image, device const u
     }
 }
 
+// Whether a result should be listed before another one. The host reorders the trajectories, so among
+// equal likelihoods this picks the one that came first in the caller's list. While the search is
+// running, the x of a result is its place in that list.
+inline bool is_better(thread const Trajectory& a, float other_lh, int other_index) {
+    return a.lh > other_lh || (a.lh == other_lh && a.x < other_index);
+}
+
 /*
  * Evaluate a batch of trajectories from each starting pixel in a band of rows, and merge them
  * into the sorted list of the best results for that pixel. One thread per starting pixel. The
- * host calls this repeatedly until all of the trajectories and rows are done.
+ * host calls this repeatedly until all of the trajectories and rows are done. The x of each
+ * trajectory is its place in the caller's list.
  *
  * There is one entry in pixels and in offsets for each time in the first block of
  * KB_TRAJECTORY_BLOCK trajectories, then for each time in the second one, and so on.
@@ -350,12 +358,13 @@ kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]]
 
     if (params.is_first_batch) {
         for (uint r = 0; r < num_results; ++r) {
-            best[r] = Trajectory{0.0f, 0.0f, -FLT_MAX, 0.0f, start.x, start.y, 0};
+            best[r] = Trajectory{0.0f, 0.0f, -FLT_MAX, 0.0f, INT_MAX, start.y, 0};
         }
     }
 
     // The list is sorted, so a trajectory has to beat the last entry to be added.
     float worst_lh = best[num_results - 1].lh;
+    int worst_index = best[num_results - 1].x;
 
     float2 sums[KB_TRAJECTORY_BLOCK];
     int counts[KB_TRAJECTORY_BLOCK];
@@ -377,7 +386,7 @@ kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]]
         trj.vy = trajectories[t].vy;
         trj.lh = (phi_sum > 0.0f) ? (psi_sum / sqrt(phi_sum)) : -1.0f;
         trj.flux = (phi_sum > 0.0f) ? (psi_sum / phi_sum) : -1.0f;
-        trj.x = start.x;
+        trj.x = start.x;  // Changed to the place in the list below.
         trj.y = start.y;
         trj.obs_count = num_seen;
 
@@ -387,15 +396,21 @@ kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]]
             if (trj.lh < params.min_lh) continue;
         }
 
-        if (!(trj.lh > worst_lh)) continue;
+        trj.x = trajectories[t].x;
+        if (!is_better(trj, worst_lh, worst_index)) continue;
         for (uint r = 0; r < num_results; ++r) {
-            if (trj.lh > best[r].lh) {
+            if (is_better(trj, best[r].lh, best[r].x)) {
                 const Trajectory displaced = best[r];
                 best[r] = trj;
                 trj = displaced;
             }
         }
         worst_lh = best[num_results - 1].lh;
+        worst_index = best[num_results - 1].x;
+    }
+
+    if (params.is_last_batch) {
+        for (uint r = 0; r < num_results; ++r) best[r].x = start.x;
     }
 }
 

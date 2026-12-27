@@ -21,9 +21,9 @@ typedef uint32_t kb_u32;
 typedef int32_t kb_i32;
 #endif
 
-// The number of trajectories that the search evaluates together, one image at a time. Neighbors in
-// the list of trajectories usually have similar velocities and so read the same part of an image,
-// which then comes from the cache. Their sums all have to fit in registers.
+// The number of trajectories that the search evaluates together, one image at a time. The host puts
+// trajectories with similar velocities in the same block, so that they read the same part of an
+// image, which then comes from the cache. Their sums all have to fit in registers.
 #define KB_TRAJECTORY_BLOCK 8
 
 // How far each trajectory in a block has moved from its start, in pixels, at the time of one image.
@@ -71,6 +71,8 @@ struct MetalSearchParams {
     // The trajectory batch.
     kb_u32 num_trajectories;
     kb_u32 is_first_batch;  // Non-zero if the results need to be initialized.
+    kb_u32 is_last_batch;   // Non-zero if the results need to be finished.
+    kb_u32 padding;
 
     // Filtering.
     kb_u32 results_per_pixel;
