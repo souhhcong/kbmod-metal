@@ -41,7 +41,7 @@ python -c "import kbmod.search as kb; print(kb.HAS_METAL, kb.kb_has_gpu())"
 Some differences from CUDA to be aware of:
 * The image stack has to fit in a single Metal buffer. `kb.print_cuda_stats()` (which works for both backends) prints the size of the largest one. For stacks that are too large set `encode_num_bytes` to 1 or 2.
 * The memory is shared with the rest of the system, and a search normally holds two copies of the stack. Setting `gpu_resident_psi_phi` avoids the second one.
-* The steps after the search that use PyTorch (such as stamp coadds and the CNN filter) run on the CPU.
+* Of the steps that use PyTorch, the CNN stamp filter and the PSF convolution of large images run on the GPU (through PyTorch's MPS device). These can differ from the CPU in the last digits. The others run on the CPU.
 
 ## Installation
 

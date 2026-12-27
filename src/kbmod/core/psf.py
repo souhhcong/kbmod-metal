@@ -110,7 +110,7 @@ class PSF:
             Default is False.
         device : `torch.device`, optional
             The device to use for the convolution.
-            If None, the default device is used.
+            If None, uses a GPU (CUDA, or MPS for images that are large enough) if there is one.
             Default is None.
 
         Returns
@@ -125,6 +125,20 @@ class PSF:
             in_place=in_place,
             device=device,
         )
+
+
+# The amount of work (image pixels x kernel pixels) from which the convolution is faster on an Apple
+# GPU (PyTorch's MPS device) than on the CPU. Below it the overhead of about 3 ms dominates.
+_MIN_MPS_WORK = 25_000_000
+
+
+def _choose_device(image, kernel):
+    """Choose the PyTorch device on which to convolve an image and a kernel."""
+    if torch.cuda.is_available():
+        return "cuda"
+    if image.size * kernel.size >= _MIN_MPS_WORK and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
 
 
 def convolve_psf_and_image(image, kernel, scale_by_masked=True, in_place=False, device=None):
@@ -146,7 +160,7 @@ def convolve_psf_and_image(image, kernel, scale_by_masked=True, in_place=False, 
         Default is False.
     device : `torch.device`, optional
         The device to use for the convolution.
-        If None, the default device is used.
+        If None, uses a GPU (CUDA, or MPS for images that are large enough) if there is one.
         Default is None.
 
     Returns
@@ -160,7 +174,7 @@ def convolve_psf_and_image(image, kernel, scale_by_masked=True, in_place=False, 
         raise ValueError("PSF kernel must be a 2D square array.")
 
     if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = _choose_device(image, kernel)
 
     # Flip the kernel so we are performing correlation.
     flipped_kernel = np.flip(kernel)

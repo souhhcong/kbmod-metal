@@ -1,6 +1,7 @@
 import numpy as np
 import pathlib
 import unittest
+from unittest import mock
 
 from kbmod.core.image_stack_py import ImageStackPy
 from kbmod.fake_data.fake_data_creator import create_fake_times, FakeDataSet
@@ -313,6 +314,30 @@ class test_stamp_filters(unittest.TestCase):
         # the test model was trained on totally random data
         filtered_results = keep.filter_rows(keep.table["cnn_class"])
         assert len(filtered_results) == 1
+
+    def test_filter_stamps_by_cnn_mps(self):
+        """Test that the CNN gives the same answers on an Apple GPU, including in several batches."""
+        import torch
+
+        if not torch.backends.mps.is_available():
+            self.skipTest("No MPS device")
+
+        trjs = [Trajectory(self.trj.x + i, self.trj.y - i, self.trj.vx, self.trj.vy) for i in range(5)]
+        tables = []
+        for use_mps in (False, True):
+            keep = Results.from_trajectories(trjs)
+            append_coadds(keep, self.ds.stack_py, ["mean"], 5)
+            torch.manual_seed(747474747)
+            with (
+                mock.patch("torch.backends.mps.is_available", return_value=use_mps),
+                mock.patch("kbmod.filters.stamp_filters._MPS_BATCH_SIZE", 2),
+            ):
+                filter_stamps_by_cnn(keep, None, coadd_type="mean", stamp_radius=3, coadd_radius=5)
+            tables.append(keep.table)
+        for name in ("prob_real", "prob_bogus"):
+            self.assertEqual(len(tables[1][name]), 5)
+            np.testing.assert_allclose(tables[1][name], tables[0][name], rtol=1e-4, atol=1e-6)
+        np.testing.assert_array_equal(tables[1]["cnn_class"], tables[0]["cnn_class"])
 
 
 if __name__ == "__main__":

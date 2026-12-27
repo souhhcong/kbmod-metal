@@ -9,6 +9,7 @@ Unreleased
 * The search and the psi/phi convolutions can run on Apple silicon GPUs with Metal. The backend is
   built by default on macOS. ``kbmod.search.HAS_METAL`` and ``HAS_CUDA`` give the backend that was
   compiled in and ``HAS_GPU`` whether there is either.
+* The CNN stamp filter and the PSF convolutions of large images use PyTorch's MPS device on Macs.
 * The C++ code is compiled without floating point contraction, so CPU results no longer
   differ in the last bits between ARM and x86-64.
 

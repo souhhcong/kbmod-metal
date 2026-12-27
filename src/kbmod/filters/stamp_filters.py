@@ -29,6 +29,9 @@ MODEL_TYPES = {
     "resnet50": models.resnet50,
 }
 
+# The number of stamps to classify at once on an Apple GPU.
+_MPS_BATCH_SIZE = 4096
+
 # Mock up of the model to ensure everything loads correctly.
 
 
@@ -300,15 +303,20 @@ def filter_stamps_by_cnn(
     # Set the model to evaluation mode.
     cnn.eval()
 
+    # Use the GPU on Macs. The batches limit how much memory that takes.
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    batch_size = _MPS_BATCH_SIZE if device == "mps" else max(len(normalized_stamps), 1)
+    cnn.to(device)
     stamp_tensor = torch.from_numpy(normalized_stamps)
 
     # perform the inference.
-    predictions = cnn(stamp_tensor)
+    with torch.no_grad():
+        predictions = torch.cat([cnn(batch.to(device)).cpu() for batch in stamp_tensor.split(batch_size)])
 
     prob_real = []
     prob_bogus = []
     classifications = []
-    for p in predictions.detach().numpy():
+    for p in predictions.numpy():
         prob_real.append(p[1])
         prob_bogus.append(p[0])
         classifications.append(np.argmax(p))

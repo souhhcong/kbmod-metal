@@ -1,8 +1,11 @@
 import math
 import numpy as np
+import torch
 import unittest
+from unittest import mock
 
-from kbmod.core.psf import PSF
+from kbmod.core import psf as psf_module
+from kbmod.core.psf import PSF, convolve_psf_and_image
 
 
 class test_PSF(unittest.TestCase):
@@ -141,6 +144,33 @@ class test_PSF(unittest.TestCase):
 
                 # Compute the manually computed result with the convolution.
                 self.assertAlmostEqual(img2[y, x], ave, delta=0.001)
+
+    def test_convolve_device_choice(self):
+        """Small images stay on the CPU, because sending them to an Apple GPU takes longer."""
+        kernel = np.ones((5, 5), dtype=np.float32)
+        small = np.ones((50, 50), dtype=np.float32)
+        large = np.ones((1100, 1100), dtype=np.float32)
+        with mock.patch("torch.cuda.is_available", return_value=False):
+            with mock.patch("torch.backends.mps.is_available", return_value=True):
+                self.assertEqual(psf_module._choose_device(small, kernel), "cpu")
+                self.assertEqual(psf_module._choose_device(large, kernel), "mps")
+            with mock.patch("torch.backends.mps.is_available", return_value=False):
+                self.assertEqual(psf_module._choose_device(large, kernel), "cpu")
+
+    @unittest.skipIf(not torch.backends.mps.is_available(), "Skipping test (no MPS device)")
+    def test_convolve_mps_matches_cpu(self):
+        rng = np.random.default_rng(5)
+        for shape, width in (((40, 53), 3), ((300, 211), 9), ((300, 211), 4), ((900, 800), 11)):
+            for scale_by_masked in (True, False):
+                with self.subTest(shape=shape, width=width, scale_by_masked=scale_by_masked):
+                    image = rng.normal(100.0, 10.0, shape).astype(np.float32)
+                    image[rng.random(shape) < 0.05] = np.nan
+                    kernel = rng.random((width, width)).astype(np.float32)
+                    kernel /= kernel.sum()
+                    cpu = convolve_psf_and_image(image, kernel, scale_by_masked, device="cpu")
+                    mps = convolve_psf_and_image(image, kernel, scale_by_masked, device="mps")
+                    self.assertEqual(mps.dtype, cpu.dtype)
+                    np.testing.assert_allclose(mps, cpu, rtol=2e-6)
 
 
 if __name__ == "__main__":
