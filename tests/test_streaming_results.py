@@ -49,7 +49,7 @@ def _make_config(result_filename, **overrides):
         "save_all_stamps": False,
         "separate_col_files": [],
         "compute_ra_dec": False,
-        "cpu_only": not kb.HAS_CUDA,
+        "cpu_only": not kb.HAS_GPU,
     }
     params.update(overrides)
     return SearchConfiguration.from_dict(params)
@@ -141,7 +141,7 @@ class TestStreamingResults(unittest.TestCase):
         both, _ = self._run("both", streaming_results=True, chunked_near_dup=True)
         self._assert_same_tables(stock, both)
 
-    @unittest.skipIf(not kb.HAS_CUDA, "Skipping test (no GPU detected)")
+    @unittest.skipIf(not kb.HAS_GPU, "Skipping test (no GPU detected)")
     def test_modes_match_default_gpu_resident(self):
         stock, _ = self._run("stock_g")
         everything, returned = self._run(

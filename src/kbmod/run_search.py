@@ -542,7 +542,7 @@ class SearchRunner:
         if self.debug:
             # Output basic binary information. Since this requires extra computing, we
             # only do this in debug mode.
-            logger.debug(f"GPU Code Enabled: {kb.HAS_CUDA}")
+            logger.debug(f"GPU Code Enabled: {kb.HAS_GPU} (CUDA={kb.HAS_CUDA}, Metal={kb.HAS_METAL})")
             logger.debug(f"OpenMP Enabled: {kb.HAS_OMP}")
             logger.debug(kb.stat_gpu_memory_mb())
             logger.debug("Config:")
@@ -589,8 +589,9 @@ class SearchRunner:
 
         self._start_phase("KBMOD")
 
-        if not kb.HAS_CUDA:
-            logger.warning("Code was compiled without GPU using CPU only.")
+        # Metal is compiled in on every Mac, including ones without a supported GPU.
+        if not kb.HAS_GPU or (kb.HAS_METAL and not kb.kb_has_gpu()):
+            logger.warning("No GPU support is available. Using CPU only.")
             config.set("cpu_only", True)
 
         # Perform the actual search.

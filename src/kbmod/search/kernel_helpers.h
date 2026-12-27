@@ -1,6 +1,6 @@
 /* Helper functions for interfacing with the .cu functions.
  * These functions are broken out into a separate file to centralize the
- * conditional logic for compiling and linking the CUDA code.
+ * conditional logic for compiling and linking the CUDA or Metal code.
  */
 
 #ifndef KERNEL_HELPERS_H_
@@ -10,10 +10,10 @@
 
 namespace search {
 
-// Check that the package was built with CUDA support and there is a GPU available.
+// Check that the package was built with CUDA or Metal support and there is a GPU available.
 inline bool has_gpu();
 
-// GPU Stat functions. The produces reasonable defaults when CUDA is not enabled.
+// GPU Stat functions. The produces reasonable defaults when neither is enabled.
 void print_cuda_stats();
 size_t get_gpu_total_memory();
 size_t get_gpu_free_memory();

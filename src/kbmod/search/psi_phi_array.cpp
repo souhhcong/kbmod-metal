@@ -59,7 +59,7 @@ void PsiPhiArray::clear_from_gpu() {
 
         if (gpu_array_ptr != nullptr) {
             logger->debug("Freeing PsiPhiArray on GPU: " + std::to_string(get_total_array_size()) + " bytes");
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
             free_gpu_block(gpu_array_ptr);
 #else
             throw std::runtime_error("GPU needed to free GPU memory");
@@ -77,7 +77,7 @@ void PsiPhiArray::allocate_device_only(uint64_t num_times, uint64_t height, uint
     if (data_on_gpu || gpu_array_ptr != nullptr) throw std::runtime_error("GPU psi/phi already allocated.");
     if (!has_gpu()) throw std::runtime_error("No GPU on which to allocate the PsiPhi array.");
     set_meta_data(4, num_times, height, width);
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
     logging::getLogger("kbmod.search.psi_phi_array")
             ->debug("Allocating device-only PsiPhiArray on GPU: " +
                     std::to_string(get_total_array_size() / (1024 * 1024)) + " MB");
@@ -96,7 +96,7 @@ void PsiPhiArray::copy_layer_to_device(uint64_t time_index, const float* interle
         throw std::runtime_error("Time index " + std::to_string(time_index) + " is out of bounds for " +
                                  std::to_string(meta_data.num_times) + " time steps.");
     }
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
     const uint64_t layer_bytes = 2 * meta_data.pixels_per_image * meta_data.block_size;
     void* dest = static_cast<void*>(static_cast<char*>(gpu_array_ptr) + time_index * layer_bytes);
     copy_block_to_gpu(const_cast<void*>(static_cast<const void*>(interleaved_psi_phi)), dest, layer_bytes);
@@ -131,10 +131,10 @@ void PsiPhiArray::move_to_gpu() {
         data_on_gpu = true;  // Indicate there could be data on GPU to clean up.
         logging::Logger* logger = logging::getLogger("kbmod.search.psi_phi_array");
 
-        // Copy the Psi/Phi. We need to use #ifdef HAVE_CUDA to avoid trying to link .cu code
-        // when building on a system without CUDA libraries.
+        // Copy the Psi/Phi. We need to use #ifdef HAVE_GPU to avoid trying to link GPU code
+        // when building without a GPU backend.
         logger->debug(stat_gpu_memory_mb());
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         gpu_array_ptr = allocate_gpu_block(get_total_array_size());
         logger->debug("Allocating PsiPhiArray on GPU: " + std::to_string(get_total_array_size() / (1024 * 1024)) +
                       " MB");

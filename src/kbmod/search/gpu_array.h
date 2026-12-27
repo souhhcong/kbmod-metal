@@ -3,8 +3,8 @@
  *
  * A templated fixed-size GPU array that provides dynamic movement of data
  * to and from the GPU with safety checks. This serves as a wrapper that can
- * be called from non-CUDA code (though some functions will fail if the
- * CUDA code is not enabled).
+ * be called from non-GPU code (though some functions will fail if neither the
+ * CUDA nor the Metal code is enabled).
  *
  * Some attributes:
  *   - Lazy memory allocation on the GPU.
@@ -17,8 +17,8 @@
 
 #include <sstream>
 
-// Declaration of CUDA functions that will be linked in.
-#ifdef HAVE_CUDA
+// Declaration of the GPU backend's functions that will be linked in.
+#ifdef HAVE_GPU
 #include "kernels/kernel_memory.h"
 #endif
 
@@ -112,7 +112,7 @@ public:
     // --- Basic memory functions -----------
     void allocate_gpu_memory() {
         if (gpu_ptr != nullptr) throw std::runtime_error("GPU data already allocated");
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         gpu_ptr = (T*)allocate_gpu_block(memory_size);
 #endif
         if (gpu_ptr == nullptr) throw std::runtime_error("Unable to allocate GPU memory");
@@ -120,7 +120,7 @@ public:
 
     void free_gpu_memory() {
         if (gpu_ptr == nullptr) return;  // Nothing to do.
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         free_gpu_block((void*)gpu_ptr);
 #else
         throw std::runtime_error("GPU needed to free GPU memory");
@@ -132,7 +132,7 @@ public:
     void copy_vector_to_gpu(std::vector<T>& data) {
         if (data.size() != size) throw std::runtime_error("Vector size mismatch");
         if (gpu_ptr == nullptr) allocate_gpu_memory();
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         copy_block_to_gpu((void*)data.data(), (void*)gpu_ptr, memory_size);
 #endif
     }
@@ -141,7 +141,7 @@ public:
     void copy_gpu_to_vector(std::vector<T>& data) {
         if (data.size() != size) throw std::runtime_error("Vector size mismatch");
         if (gpu_ptr == nullptr) throw std::runtime_error("No GPU data allocated");
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         copy_block_to_cpu((void*)data.data(), (void*)gpu_ptr, memory_size);
 #endif
     }
@@ -154,7 +154,7 @@ public:
             throw std::runtime_error("Data copied to GPU exceeds length of memory.");
         }
 
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         if (gpu_ptr == nullptr) allocate_gpu_memory();
         T* start_ptr = gpu_ptr + start_index;
         uint64_t data_memory = data_size * sizeof(T);
@@ -178,7 +178,7 @@ public:
             throw std::runtime_error("Data copied from GPU exceeds length of memory.");
         }
 
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         T* start_ptr = gpu_ptr + start_index;
         uint64_t data_memory = data_size * sizeof(T);
         copy_block_to_cpu((void*)data_ptr, (void*)start_ptr, data_memory);

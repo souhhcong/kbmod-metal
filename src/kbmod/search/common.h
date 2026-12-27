@@ -15,6 +15,19 @@ constexpr bool HAVE_CUDA_LIB = true;
 constexpr bool HAVE_CUDA_LIB = false;
 #endif
 
+#ifdef HAVE_METAL
+constexpr bool HAVE_METAL_LIB = true;
+#else
+constexpr bool HAVE_METAL_LIB = false;
+#endif
+
+// HAVE_GPU is defined if either of the GPU backends (CUDA or Metal) is compiled in.
+#ifdef HAVE_GPU
+constexpr bool HAVE_GPU_LIB = true;
+#else
+constexpr bool HAVE_GPU_LIB = false;
+#endif
+
 #ifdef HAVE_OPENMP
 constexpr bool HAVE_OMP = true;
 #else

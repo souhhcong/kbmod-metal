@@ -10,7 +10,7 @@ namespace search {
 // --- Convolution Functions -----------------------------
 // -------------------------------------------------------
 
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
 // Performs convolution between an image represented as an array of floats
 // and a PSF on a GPU device.
 extern "C" void deviceConvolve(float* source_img, float* result_img, int width, int height, float* psf_kernel,
@@ -92,8 +92,8 @@ Image convolve_image_gpu(Image& img, Image& psf) {
     }
 
     // We need to guard this will a flag during compilation since
-    // it calls CUDA compiled code.
-#ifdef HAVE_CUDA
+    // it calls code from the GPU backend.
+#ifdef HAVE_GPU
     deviceConvolve(img.data(), result.data(), img_width, img_height, psf_vals.data(), radius);
 #endif
 

@@ -18,10 +18,11 @@ Current documentation, including instructions for installation, can be found [he
 ## Requirements
 
 To build `kbmod` The packages required to build the code are:
-* Cuda Toolkit >= 8.0
 * CMake >= 3.23
+* For NVIDIA GPUs: Cuda Toolkit >= 8.0
+* For Apple silicon GPUs: the Xcode Command Line Tools (see [below](#apple-silicon-metal))
 
-Ensure that the NVIDIA's `nvcc` compiler is available on your system, for example:
+The rest of this section is about CUDA. Ensure that the NVIDIA's `nvcc` compiler is available on your system, for example:
 ```
 nvcc --version
 ```
@@ -29,6 +30,18 @@ It is possible that the compiler is installed but not discoverable. In that case
 If using `bash` add the appropriate command to `~/.bashrc` in order to avoid having to set it repeatedly.
 
 If CUDA Toolkit is not available on your system follow their [official installation instructions](https://developer.nvidia.com/cuda-toolkit). Optionally, if you use Anaconda virtual environments, the CUDA Toolkit is also available as `conda install cudatoolkit-dev`. Depending on the version of drivers on your GPU, you might need to use an older cudatoolkit-dev version.
+
+### Apple silicon (Metal)
+
+On a Mac the search runs on the GPU with Metal. This needs an M1 or later, and to build it only the Command Line Tools (`xcode-select --install`), not all of Xcode. The backend is built by default. To leave it out, set `CMAKE_ARGS="-DKBMOD_ENABLE_METAL=OFF"` when installing. To check that it is working run:
+```
+python -c "import kbmod.search as kb; print(kb.HAS_METAL, kb.kb_has_gpu())"
+```
+
+Some differences from CUDA to be aware of:
+* The image stack has to fit in a single Metal buffer. `kb.print_cuda_stats()` (which works for both backends) prints the size of the largest one. For stacks that are too large set `encode_num_bytes` to 1 or 2.
+* The memory is shared with the rest of the system, and a search normally holds two copies of the stack. Setting `gpu_resident_psi_phi` avoids the second one.
+* The steps after the search that use PyTorch (such as stamp coadds and the CNN filter) run on the CPU.
 
 ## Installation
 

@@ -28,9 +28,10 @@ KBMOD can be installed from source and requires:
 * Python >= 3.11, < 3.14
 * CMake >= 3.23
 * A C++ compiler
-* Cuda Toolkit >= 8.0 (to build the GPU libraries)
+* Cuda Toolkit >= 8.0 (to build the GPU libraries for NVIDIA GPUs)
+* Xcode Command Line Tools (to build the GPU libraries for Macs with an M1 or later)
 
-Note that while it is possible to install KBMOD on systems without the CUDA toolkits, the resulting installation will not be able to perform the core search on the GPU and thus will not be as performant.
+Note that while it is possible to install KBMOD on systems with neither of these GPUs, the resulting installation will not be able to perform the core search on the GPU and thus will not be as performant.
 
 We recommend using a virtual environment such as conda to install the necessary dependencies:
 
@@ -149,4 +150,4 @@ After installing KBMOD, you can check the version built, whether it built with O
 		
    kbmod-version
 
-If the program shows "False" for "GPU Code Enabled" then you are either running it on a system without a compatible GPU or the installation was not able to build and link the CUDA code. You can check the GPU using the ``nvidia-smi`` command as described above.
+If the program shows "False" for "GPU Code Enabled" then you are either running it on a system without a compatible GPU or the installation was not able to build and link the CUDA (or on a Mac, Metal) code. You can check an NVIDIA GPU using the ``nvidia-smi`` command as described above.

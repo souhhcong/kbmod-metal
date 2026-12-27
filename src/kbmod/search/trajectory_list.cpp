@@ -5,7 +5,9 @@
 
 #include <algorithm>
 
-#ifdef HAVE_OPENMP
+// The parallel sort is a libstdc++ extension, so OpenMP builds that use libc++ (macOS) lack it.
+#if defined(HAVE_OPENMP) && defined(__GLIBCXX__)
+#define USE_GNU_PARALLEL_SORT
 #include <parallel/algorithm>
 #endif
 
@@ -99,7 +101,7 @@ void TrajectoryList::sort_by_likelihood() {
     if (data_on_gpu) throw std::runtime_error("Data on GPU");
 
     // Sort using __gnu_parallel if it is supported on the system and std::sort otherwise.
-#ifdef HAVE_OPENMP
+#ifdef USE_GNU_PARALLEL_SORT
     __gnu_parallel::sort(cpu_list.begin(), cpu_list.end(),
                          [](const Trajectory& a, const Trajectory& b) { return b.lh < a.lh; });
 #else

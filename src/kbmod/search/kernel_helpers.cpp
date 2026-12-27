@@ -1,6 +1,6 @@
 /* Helper functions for interfacing with the .cu functions.
  * These functions are broken out into a separate file to centralize the
- * conditional logic for compiling and linking the CUDA code.
+ * conditional logic for compiling and linking the CUDA or Metal code.
  */
 
 #include <vector>
@@ -8,14 +8,14 @@
 #include "kernel_helpers.h"
 #include "pydocs/kernel_helper_docs.h"
 
-// Declaration of CUDA functions that will be linked in.
-#ifdef HAVE_CUDA
+// Declaration of the GPU backend's functions that will be linked in.
+#ifdef HAVE_GPU
 #include "kernels/kernel_memory.h"
 #endif
 
 namespace search {
-#ifdef HAVE_CUDA
-/* The kernels.cu functions. */
+#ifdef HAVE_GPU
+/* The functions in kernels.cu or metal_kernels.mm. */
 extern "C" void SigmaGFilteredIndicesCU(float *values, int num_values, float sgl0, float sgl1, float sg_coeff,
                                         float width, int *idx_array, int *min_keep_idx, int *max_keep_idx);
 #endif
@@ -23,6 +23,8 @@ extern "C" void SigmaGFilteredIndicesCU(float *values, int num_values, float sgl
 inline bool has_gpu() {
 #ifdef HAVE_CUDA
     return cuda_device_count() > 0;
+#elif defined(HAVE_METAL)
+    return metal_device_count() > 0;
 #else
     return false;
 #endif
@@ -35,6 +37,8 @@ inline bool has_gpu() {
 void print_cuda_stats() {
 #ifdef HAVE_CUDA
     cuda_print_stats();
+#elif defined(HAVE_METAL)
+    metal_print_stats();
 #else
     std::cout << "\n----- CUDA Debugging Log -----\n";
     std::cout << "CUDA not enabled.\n";
@@ -42,7 +46,7 @@ void print_cuda_stats() {
 }
 
 size_t get_gpu_total_memory() {
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
     return gpu_total_memory();
 #else
     // package was built without a GPU.
@@ -51,7 +55,7 @@ size_t get_gpu_total_memory() {
 }
 
 size_t get_gpu_free_memory() {
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
     return gpu_free_memory();
 #else
     // package was built without a GPU.
@@ -68,6 +72,8 @@ std::string stat_gpu_memory_mb() {
 bool validate_gpu(size_t req_memory) {
 #ifdef HAVE_CUDA
     return cuda_check_gpu(req_memory);
+#elif defined(HAVE_METAL)
+    return metal_check_gpu(req_memory);
 #else
     // package was built without a GPU.
     return false;
@@ -90,7 +96,7 @@ std::vector<int> sigmaGFilteredIndices(std::vector<float> values, float sgl0, fl
     int min_keep_idx = 0;
     int max_keep_idx = num_values - 1;
 
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
     SigmaGFilteredIndicesCU(values.data(), num_values, sgl0, sgl1, sigma_g_coeff, width, idx_array.data(),
                             &min_keep_idx, &max_keep_idx);
 #else

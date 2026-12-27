@@ -1,7 +1,7 @@
 #include "stack_search.h"
 
 namespace search {
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
 extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters params,
                                    TrajectoryList& trj_to_search, TrajectoryList& results);
 
@@ -303,7 +303,7 @@ void StackSearch::evaluate_single_trajectory(Trajectory& trj, bool use_kernel) {
             throw std::runtime_error("Too many images to evaluate on GPU. Max = " +
                                      std::to_string(MAX_NUM_IMAGES));
         }
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         evaluateTrajectory(psi_phi_array.get_meta_data(), psi_phi_array.get_cpu_array_ptr(),
                            psi_phi_array.get_cpu_time_array_ptr(), params, &trj);
 #endif
@@ -362,7 +362,7 @@ void StackSearch::search_all(std::vector<Trajectory>& search_list, bool on_gpu) 
         results.move_to_gpu();
 
         // Do the actual search on the GPU.
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         deviceSearchFilter(psi_phi_array, params, candidate_list, results);
 #endif
 
@@ -424,7 +424,7 @@ ImageI StackSearch::get_pixel_invalidity_reason(const std::vector<Trajectory>& t
     ImageI results = ImageI::Zero(num_trj, num_imgs);
     if (psi_phi_array.is_device_only()) {
         // There is no host array to read, so look the values up on the GPU.
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         deviceGatherCurves(psi_phi_array, const_cast<Trajectory*>(trajectories.data()), num_trj, nullptr,
                            results.data());
 #endif
@@ -452,7 +452,7 @@ Image StackSearch::get_all_psi_phi_curves(const std::vector<Trajectory>& traject
     Image results = Image::Zero(num_trj, 2 * num_imgs);
     if (psi_phi_array.is_device_only()) {
         // There is no host array to read, so look the values up on the GPU.
-#ifdef HAVE_CUDA
+#ifdef HAVE_GPU
         deviceGatherCurves(psi_phi_array, const_cast<Trajectory*>(trajectories.data()), num_trj,
                            results.data(), nullptr);
 #endif

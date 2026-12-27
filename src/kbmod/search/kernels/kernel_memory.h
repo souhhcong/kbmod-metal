@@ -14,14 +14,19 @@
 
 namespace search {
 
+// The device functions of the CUDA backend.
 int cuda_device_count();
 void cuda_print_stats();
+bool cuda_check_gpu(size_t req_memory);  // Check for a working GPU with enough memory.
 
+// The device functions of the Metal backend.
+int metal_device_count();
+void metal_print_stats();
+bool metal_check_gpu(size_t req_memory);  // Check for a working GPU with enough memory.
+
+// The rest of the functions are implemented by both.
 size_t gpu_total_memory();
 size_t gpu_free_memory();
-
-// Check that we have a working GPU with enough memory.
-bool cuda_check_gpu(size_t req_memory);
 
 // ---------------------------------------
 // --- Basic Memory Functions ------------
