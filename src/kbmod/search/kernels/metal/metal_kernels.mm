@@ -41,12 +41,6 @@ constexpr uint64_t MAX_BATCH_TRAJECTORIES = 4096;        // Bounds the offset ta
 constexpr uint64_t BLOCK = KB_TRAJECTORY_BLOCK;
 static_assert(MAX_BATCH_TRAJECTORIES % BLOCK == 0);
 
-// A 2-d pixel offset. Matches int2 in the kernel.
-struct PixelOffset {
-    int32_t x;
-    int32_t y;
-};
-
 // The limit on how far a trajectory can move. It is far outside of any image but clear of overflow.
 constexpr int32_t MAX_OFFSET = 1 << 29;
 
@@ -114,16 +108,22 @@ inline uint64_t round_up_to_block(uint64_t value) { return (value + BLOCK - 1) /
 // Fill in the table of pixel offsets for a batch of trajectories, in the layout
 // that search_trajectories describes.
 void fill_offset_table(const Trajectory* trajectories, uint64_t count, const double* times, uint64_t num_times,
-                       int x_start, int y_start, PixelOffset* table) {
-    for (uint64_t t = 0; t < round_up_to_block(count); ++t) {
-        PixelOffset* next = table + (t / BLOCK) * BLOCK * num_times + t % BLOCK;
-        for (uint64_t i = 0; i < num_times; ++i, next += BLOCK) {
-            if (t < count) {
-                *next = {predict_offset(x_start, trajectories[t].vx, times[i]),
-                         predict_offset(y_start, trajectories[t].vy, times[i])};
-            } else {
-                *next = {MAX_OFFSET, MAX_OFFSET};
+                       int x_start, int y_start, uint64_t width, MetalBlockOffsets* table) {
+    for (uint64_t first = 0; first < count; first += BLOCK) {
+        for (uint64_t i = 0; i < num_times; ++i, ++table) {
+            for (uint64_t k = 0; k < BLOCK; ++k) {
+                // Fill up the last block by repeating a trajectory. The kernel ignores the extra ones.
+                const Trajectory& trj = trajectories[std::min(first + k, count - 1)];
+                table->x[k] = predict_offset(x_start, trj.vx, times[i]);
+                table->y[k] = predict_offset(y_start, trj.vy, times[i]);
+                table->pixel[k] = static_cast<int32_t>(table->y[k] * static_cast<int64_t>(width) + table->x[k]);
             }
+            const auto [x_min, x_max] = std::minmax_element(table->x, table->x + BLOCK);
+            const auto [y_min, y_max] = std::minmax_element(table->y, table->y + BLOCK);
+            table->x_min = *x_min;
+            table->x_max = *x_max;
+            table->y_min = *y_min;
+            table->y_max = *y_max;
         }
     }
 }
@@ -285,6 +285,10 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
     }
 
     const PsiPhiArrayMeta& meta = psi_phi_array.get_meta_data();
+    if (meta.pixels_per_image > static_cast<uint64_t>(INT32_MAX)) {
+        throw std::runtime_error("The images have too many pixels for the GPU search: " +
+                                 std::to_string(meta.pixels_per_image));
+    }
     const metal::BufferRef psi_phi =
             metal::find_buffer(psi_phi_array.get_gpu_array_ptr(), meta.total_array_size);
     const metal::BufferRef result_list =
@@ -292,7 +296,7 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
 
     // The table of pixel offsets for the current batch, which the host refills between dispatches.
     const uint64_t max_batch = std::min(num_trajectories, MAX_BATCH_TRAJECTORIES);
-    GPUArray<PixelOffset> offsets(round_up_to_block(max_batch) * num_times, true);
+    GPUArray<MetalBlockOffsets> offsets(round_up_to_block(max_batch) / BLOCK * num_times, true);
     const metal::BufferRef offset_table = metal::find_buffer(offsets.get_ptr(), offsets.get_memory_size());
     const double* times = psi_phi_array.get_gpu_time_array_ptr();
     const int x_middle = params.x_start_min + static_cast<int>(search_width / 2);
@@ -332,7 +336,7 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
             args.is_first_batch = (first == 0);
 
             fill_offset_table(candidates + first, count, times, num_times, x_middle, y_middle,
-                              offsets.get_ptr());
+                              meta.width, offsets.get_ptr());
             const metal::BufferRef batch =
                     metal::find_buffer(candidates + first, count * sizeof(Trajectory));
 

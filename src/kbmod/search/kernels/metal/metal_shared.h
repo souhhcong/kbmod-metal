@@ -22,12 +22,23 @@ typedef int32_t kb_i32;
 #endif
 
 // The number of trajectories that the search evaluates together, one image at a time. Neighbors in
-// the list of trajectories usually have similar velocities and so read the same part of
-// an image, which then comes from the cache. The search is limited by the speed of the memory, so
-// this matters: on an M5 the default grid of velocities is 1.8x (100 images over three nights) to
-// 3.4x (one night) faster than one at a time, and sparser grids gain less.
-// Blocks of 16 are no faster and with 32 the sums no longer fit in registers.
+// the list of trajectories usually have similar velocities and so read the same part of an image,
+// which then comes from the cache. Their sums all have to fit in registers.
 #define KB_TRAJECTORY_BLOCK 8
+
+// How far each trajectory in a block has moved from its start, in pixels, at the time of one image.
+struct MetalBlockOffsets {
+    // The bounding box of the offsets, so that a single test can show that all of them are in the
+    // image (when pixel can be used without any more tests) or that none of them are.
+    kb_i32 x_min;
+    kb_i32 y_min;
+    kb_i32 x_max;
+    kb_i32 y_max;
+
+    kb_i32 x[KB_TRAJECTORY_BLOCK];
+    kb_i32 y[KB_TRAJECTORY_BLOCK];
+    kb_i32 pixel[KB_TRAJECTORY_BLOCK];  // y * width + x. Only valid if the pixel is in the image.
+};
 
 // The layout and encoding of the psi/phi array.
 struct MetalPsiPhiInfo {

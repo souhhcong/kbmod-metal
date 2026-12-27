@@ -100,6 +100,30 @@ class TestMetalSearch(unittest.TestCase):
                     host = search.search_linear_trajectory(res.x, res.y, res.vx, res.vy, True)
                     self.assertEqual((res.lh, res.flux, res.obs_count), (host.lh, host.flux, host.obs_count))
 
+    def test_sigmag_with_equal_values(self):
+        # Sigma-G clipping sorts the observations by psi / phi. When these are equal, the order
+        # decides how the sums of psi and phi round, so the kernel has to order them like the host.
+        rng = np.random.default_rng(11)
+        num_times, height, width = 60, 12, 14
+        shape = (num_times, height, width)
+        sci = rng.integers(1, 4, shape).astype(np.float32)
+        var = rng.choice(np.array([3.0, 7.0, 11.0, 13.0], dtype=np.float32), shape)
+        psf = np.ones((1, 1), dtype=np.float32)
+        curve = (sci / var)[:, 0, 0] / (1.0 / var)[:, 0, 0]
+        self.assertLess(len(np.unique(curve)), num_times // 2)
+
+        times = list(np.arange(num_times) / 30)
+        search = StackSearch(list(sci), list(var), [psf] * num_times, times, -1, allow_gpu=False)
+        search.enable_gpu_sigmag_filter([0.25, 0.75], 0.7413, -1e30)
+        trjs = _velocity_grid(3, limit=2.0)
+        search.set_results_per_pixel(len(trjs))
+        search.search_all(trjs, True)
+        results = search.get_all_results()
+        self.assertEqual(len(results), height * width * len(trjs))
+        for res in results:
+            host = search.search_linear_trajectory(res.x, res.y, res.vx, res.vy, True)
+            self.assertEqual((res.lh, res.flux, res.obs_count), (host.lh, host.flux, host.obs_count))
+
     def test_many_trajectories(self):
         # Use more trajectories than fit in one dispatch and keep only the best few, so
         # each dispatch has to merge its results with those of the previous ones.
