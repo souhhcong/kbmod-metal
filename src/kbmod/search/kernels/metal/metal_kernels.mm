@@ -37,7 +37,7 @@ constexpr uint64_t MAX_BAND_READS = 1ULL << 26;          // Pixel reads per traj
 constexpr uint64_t FIRST_BATCH_READS = 1ULL << 28;       // Pixel reads in the first batch.
 constexpr uint64_t MAX_CONVOLVE_READS = 1ULL << 30;      // Pixel reads per convolution band.
 constexpr uint64_t MAX_GATHER_READS = 1ULL << 24;        // Pixel reads per batch of curves.
-constexpr uint64_t MAX_BATCH_TRAJECTORIES = 4096;        // Bounds the offset table's size.
+constexpr uint64_t MAX_BATCH_TRAJECTORIES = 4096;        // Bounds the size of the offset tables.
 constexpr uint64_t BLOCK = KB_TRAJECTORY_BLOCK;
 static_assert(MAX_BATCH_TRAJECTORIES % BLOCK == 0);
 
@@ -105,25 +105,28 @@ MetalPsiPhiInfo make_psi_phi_info(const PsiPhiArrayMeta& meta) {
 
 inline uint64_t round_up_to_block(uint64_t value) { return (value + BLOCK - 1) / BLOCK * BLOCK; }
 
-// Fill in the table of pixel offsets for a batch of trajectories, in the layout
+// Fill in the tables of pixel offsets for a batch of trajectories, in the layout
 // that search_trajectories describes.
-void fill_offset_table(const Trajectory* trajectories, uint64_t count, const double* times, uint64_t num_times,
-                       int x_start, int y_start, uint64_t width, MetalBlockOffsets* table) {
+void fill_offset_tables(const Trajectory* trajectories, uint64_t count, const double* times, uint64_t num_times,
+                        int x_start, int y_start, uint64_t width, MetalBlockPixels* pixels,
+                        MetalBlockOffsets* offsets) {
     for (uint64_t first = 0; first < count; first += BLOCK) {
-        for (uint64_t i = 0; i < num_times; ++i, ++table) {
+        for (uint64_t i = 0; i < num_times; ++i, ++pixels, ++offsets) {
             for (uint64_t k = 0; k < BLOCK; ++k) {
                 // Fill up the last block by repeating a trajectory. The kernel ignores the extra ones.
                 const Trajectory& trj = trajectories[std::min(first + k, count - 1)];
-                table->x[k] = predict_offset(x_start, trj.vx, times[i]);
-                table->y[k] = predict_offset(y_start, trj.vy, times[i]);
-                table->pixel[k] = static_cast<int32_t>(table->y[k] * static_cast<int64_t>(width) + table->x[k]);
+                const int32_t x = predict_offset(x_start, trj.vx, times[i]);
+                const int32_t y = predict_offset(y_start, trj.vy, times[i]);
+                offsets->x[k] = x;
+                offsets->y[k] = y;
+                pixels->pixel[k] = static_cast<int32_t>(y * static_cast<int64_t>(width) + x);
             }
-            const auto [x_min, x_max] = std::minmax_element(table->x, table->x + BLOCK);
-            const auto [y_min, y_max] = std::minmax_element(table->y, table->y + BLOCK);
-            table->x_min = *x_min;
-            table->x_max = *x_max;
-            table->y_min = *y_min;
-            table->y_max = *y_max;
+            const auto [x_min, x_max] = std::minmax_element(offsets->x, offsets->x + BLOCK);
+            const auto [y_min, y_max] = std::minmax_element(offsets->y, offsets->y + BLOCK);
+            pixels->x_min = *x_min;
+            pixels->x_max = *x_max;
+            pixels->y_min = *y_min;
+            pixels->y_max = *y_max;
         }
     }
 }
@@ -294,9 +297,12 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
     const metal::BufferRef result_list =
             metal::find_buffer(results.get_gpu_list_ptr(), expected_results * sizeof(Trajectory));
 
-    // The table of pixel offsets for the current batch, which the host refills between dispatches.
+    // The tables of pixel offsets for the current batch, which the host refills between dispatches.
     const uint64_t max_batch = std::min(num_trajectories, MAX_BATCH_TRAJECTORIES);
-    GPUArray<MetalBlockOffsets> offsets(round_up_to_block(max_batch) / BLOCK * num_times, true);
+    const uint64_t table_size = round_up_to_block(max_batch) / BLOCK * num_times;
+    GPUArray<MetalBlockPixels> pixels(table_size, true);
+    GPUArray<MetalBlockOffsets> offsets(table_size, true);
+    const metal::BufferRef pixel_table = metal::find_buffer(pixels.get_ptr(), pixels.get_memory_size());
     const metal::BufferRef offset_table = metal::find_buffer(offsets.get_ptr(), offsets.get_memory_size());
     const double* times = psi_phi_array.get_gpu_time_array_ptr();
     const int x_middle = params.x_start_min + static_cast<int>(search_width / 2);
@@ -335,8 +341,8 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
             args.num_trajectories = static_cast<uint32_t>(count);
             args.is_first_batch = (first == 0);
 
-            fill_offset_table(candidates + first, count, times, num_times, x_middle, y_middle,
-                              meta.width, offsets.get_ptr());
+            fill_offset_tables(candidates + first, count, times, num_times, x_middle, y_middle, meta.width,
+                               pixels.get_ptr(), offsets.get_ptr());
             const metal::BufferRef batch =
                     metal::find_buffer(candidates + first, count * sizeof(Trajectory));
 
@@ -345,9 +351,10 @@ extern "C" void deviceSearchFilter(PsiPhiArray& psi_phi_array, SearchParameters 
                     ^(id<MTLComputeCommandEncoder> encoder) {
                       [encoder setBytes:&args length:sizeof(args) atIndex:0];
                       [encoder setBuffer:psi_phi.buffer offset:psi_phi.offset atIndex:1];
-                      [encoder setBuffer:offset_table.buffer offset:offset_table.offset atIndex:2];
-                      [encoder setBuffer:batch.buffer offset:batch.offset atIndex:3];
-                      [encoder setBuffer:result_list.buffer offset:result_list.offset atIndex:4];
+                      [encoder setBuffer:pixel_table.buffer offset:pixel_table.offset atIndex:2];
+                      [encoder setBuffer:offset_table.buffer offset:offset_table.offset atIndex:3];
+                      [encoder setBuffer:batch.buffer offset:batch.offset atIndex:4];
+                      [encoder setBuffer:result_list.buffer offset:result_list.offset atIndex:5];
                     });
             first += count;
 

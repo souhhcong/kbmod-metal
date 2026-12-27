@@ -27,17 +27,21 @@ typedef int32_t kb_i32;
 #define KB_TRAJECTORY_BLOCK 8
 
 // How far each trajectory in a block has moved from its start, in pixels, at the time of one image.
-struct MetalBlockOffsets {
+// This is in two tables, because only MetalBlockPixels is needed when all of the pixels are in the
+// image. That is most of the time, and reading less data makes the search faster.
+struct MetalBlockPixels {
     // The bounding box of the offsets, so that a single test can show that all of them are in the
-    // image (when pixel can be used without any more tests) or that none of them are.
+    // image or that none of them are.
     kb_i32 x_min;
     kb_i32 y_min;
     kb_i32 x_max;
     kb_i32 y_max;
+    kb_i32 pixel[KB_TRAJECTORY_BLOCK];  // y * width + x. Only valid if the pixel is in the image.
+};
 
+struct MetalBlockOffsets {
     kb_i32 x[KB_TRAJECTORY_BLOCK];
     kb_i32 y[KB_TRAJECTORY_BLOCK];
-    kb_i32 pixel[KB_TRAJECTORY_BLOCK];  // y * width + x. Only valid if the pixel is in the image.
 };
 
 // The layout and encoding of the psi/phi array.

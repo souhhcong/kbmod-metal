@@ -39,8 +39,8 @@ struct Trajectory {
     int obs_count;
 };
 
-// Test the bits so that this does not depend on the math mode.
-inline bool pixel_valid(float value) { return (as_type<uint>(value) & 0x7f800000u) != 0x7f800000u; }
+// False for NaN and infinities. This relies on the library being compiled with the safe math mode.
+inline bool pixel_valid(float value) { return fabs(value) < INFINITY; }
 
 // Both operands of the product are exact (at most 16 and 24 bits), so fma() gives the correctly
 // rounded result of the double precision expression in read_encoded_psi_phi().
@@ -282,8 +282,8 @@ inline void add_if_valid(float2 vals, thread float2& sum, thread int& count) {
  * values of each trajectory are added in time order, as the host does.
  */
 inline void sum_trajectory_block(constant MetalPsiPhiInfo& image, device const uchar* psi_phi,
-                                 device const MetalBlockOffsets* offsets, int2 start, thread float2* sums,
-                                 thread int* counts) {
+                                 device const MetalBlockPixels* pixels, device const MetalBlockOffsets* offsets,
+                                 int2 start, thread float2* sums, thread int* counts) {
     // These have to stay in registers to be fast, which needs the loops over them to be unrolled.
     float2 block_sums[KB_TRAJECTORY_BLOCK];
     int block_counts[KB_TRAJECTORY_BLOCK];
@@ -297,7 +297,7 @@ inline void sum_trajectory_block(constant MetalPsiPhiInfo& image, device const u
     const long start_pixel = long(start.y) * long(image.width) + long(start.x);
     const ulong bytes_per_image = image.pixels_per_image * 2 * NUM_BYTES;
     for (uint i = 0; i < image.num_times; ++i, psi_phi += bytes_per_image) {
-        device const MetalBlockOffsets& block = offsets[i];
+        device const MetalBlockPixels& block = pixels[i];
         const int2 box_min = start + int2(block.x_min, block.y_min);
         const int2 box_max = start + int2(block.x_max, block.y_max);
         if (any(box_max < 0) || any(box_min >= size)) continue;
@@ -312,7 +312,7 @@ inline void sum_trajectory_block(constant MetalPsiPhiInfo& image, device const u
         } else {
 #pragma clang loop unroll(full)
             for (int k = 0; k < KB_TRAJECTORY_BLOCK; ++k) {
-                const int2 pos = start + int2(block.x[k], block.y[k]);
+                const int2 pos = start + int2(offsets[i].x[k], offsets[i].y[k]);
                 if (any(pos < 0) || any(pos >= size)) continue;
                 add_if_valid(read_psi_phi(image, psi_phi, start_pixel + block.pixel[k]), block_sums[k],
                              block_counts[k]);
@@ -332,14 +332,15 @@ inline void sum_trajectory_block(constant MetalPsiPhiInfo& image, device const u
  * into the sorted list of the best results for that pixel. One thread per starting pixel. The
  * host calls this repeatedly until all of the trajectories and rows are done.
  *
- * There is one entry in offsets for each time in the first block of KB_TRAJECTORY_BLOCK
- * trajectories, then for each time in the second one, and so on.
+ * There is one entry in pixels and in offsets for each time in the first block of
+ * KB_TRAJECTORY_BLOCK trajectories, then for each time in the second one, and so on.
  */
 kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]],
                                 device const uchar* psi_phi [[buffer(1)]],
-                                device const MetalBlockOffsets* offsets [[buffer(2)]],
-                                device const Trajectory* trajectories [[buffer(3)]],
-                                device Trajectory* results [[buffer(4)]],
+                                device const MetalBlockPixels* pixels [[buffer(2)]],
+                                device const MetalBlockOffsets* offsets [[buffer(3)]],
+                                device const Trajectory* trajectories [[buffer(4)]],
+                                device Trajectory* results [[buffer(5)]],
                                 uint2 gid [[thread_position_in_grid]]) {
     const uint num_results = params.results_per_pixel;
     const uint row = gid.y + params.first_row;
@@ -361,9 +362,11 @@ kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]]
 
     for (uint t = 0; t < params.num_trajectories; ++t) {
         const uint k = t % KB_TRAJECTORY_BLOCK;
-        device const MetalBlockOffsets* block_offsets =
-                offsets + ulong(t / KB_TRAJECTORY_BLOCK) * params.image.num_times;
-        if (k == 0) sum_trajectory_block(params.image, psi_phi, block_offsets, start, sums, counts);
+        const ulong block_start = ulong(t / KB_TRAJECTORY_BLOCK) * params.image.num_times;
+        if (k == 0) {
+            sum_trajectory_block(params.image, psi_phi, pixels + block_start, offsets + block_start, start, sums,
+                                 counts);
+        }
         const float psi_sum = sums[k].x;
         const float phi_sum = sums[k].y;
         const int num_seen = counts[k];
@@ -380,7 +383,7 @@ kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]]
 
         if (DO_SIGMAG) {
             if (trj.lh < params.min_lh) continue;
-            apply_sigmag_filter(params, psi_phi, block_offsets, k, trj);
+            apply_sigmag_filter(params, psi_phi, offsets + block_start, k, trj);
             if (trj.lh < params.min_lh) continue;
         }
 
