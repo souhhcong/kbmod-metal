@@ -21,6 +21,14 @@ typedef uint32_t kb_u32;
 typedef int32_t kb_i32;
 #endif
 
+// The number of trajectories that the search evaluates together, one image at a time. Neighbors in
+// the list of trajectories usually have similar velocities and so read the same part of
+// an image, which then comes from the cache. The search is limited by the speed of the memory, so
+// this matters: on an M5 the default grid of velocities is 1.8x (100 images over three nights) to
+// 3.4x (one night) faster than one at a time, and sparser grids gain less.
+// Blocks of 16 are no faster and with 32 the sums no longer fit in registers.
+#define KB_TRAJECTORY_BLOCK 8
+
 // The layout and encoding of the psi/phi array.
 struct MetalPsiPhiInfo {
     kb_u64 pixels_per_image;

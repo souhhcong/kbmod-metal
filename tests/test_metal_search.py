@@ -78,6 +78,14 @@ class TestMetalSearch(unittest.TestCase):
                     search.set_start_bounds_y(-4, 24)
                     self._assert_matches_cpu(search, _velocity_grid(7))
 
+    def test_partial_blocks(self):
+        # The kernel evaluates trajectories in blocks of 8, so try every size for the last block.
+        search = _make_search(12, 20, 26)
+        trjs = _velocity_grid(5)
+        for count in range(1, 18):
+            with self.subTest(count=count):
+                self._assert_matches_cpu(search, trjs[:count])
+
     def test_sigmag_matches_host_version(self):
         for num_bytes in (-1, 1, 2):
             with self.subTest(num_bytes=num_bytes):

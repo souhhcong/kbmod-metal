@@ -166,7 +166,8 @@ inline int percentile_index(int num_values, float percentile) {
 /*
  * Recompute the likelihood and flux of a trajectory after sigma-G clipping its light curve. This
  * reads the pixels again instead of having the main loop save them: few trajectories get
- * here, and it keeps the large arrays out of the main loop.
+ * here, and it keeps the large arrays out of the main loop. The offsets start at the ones of this
+ * trajectory, but are interleaved with those of the rest of its block.
  */
 void apply_sigmag_filter(constant MetalSearchParams& params, device const uchar* psi_phi,
                          device const int2* offsets, thread Trajectory& trj) {
@@ -178,7 +179,7 @@ void apply_sigmag_filter(constant MetalSearchParams& params, device const uchar*
     int num_seen = 0;
     ulong image_start = 0;
     for (uint i = 0; i < params.image.num_times; ++i, image_start += params.image.pixels_per_image) {
-        const int2 pos = int2(trj.x, trj.y) + offsets[i];
+        const int2 pos = int2(trj.x, trj.y) + offsets[i * KB_TRAJECTORY_BLOCK];
         if (uint(pos.x) >= params.image.width || uint(pos.y) >= params.image.height) continue;
         const float2 vals =
                 read_psi_phi(params.image, psi_phi, image_start + ulong(pos.y) * params.image.width + ulong(pos.x));
@@ -233,11 +234,53 @@ void apply_sigmag_filter(constant MetalSearchParams& params, device const uchar*
 }
 
 /*
+ * Sum the psi and phi values, and count the valid ones, along each trajectory in a block. The
+ * values of each trajectory are added in time order, as the host does.
+ */
+inline void sum_trajectory_block(constant MetalPsiPhiInfo& image, device const uchar* psi_phi,
+                                 device const int2* offsets, int2 start, thread float2* sums,
+                                 thread int* counts) {
+    // These have to stay in registers to be fast, which needs the loops over them to be unrolled.
+    float2 block_sums[KB_TRAJECTORY_BLOCK];
+    int block_counts[KB_TRAJECTORY_BLOCK];
+#pragma clang loop unroll(full)
+    for (int k = 0; k < KB_TRAJECTORY_BLOCK; ++k) {
+        block_sums[k] = 0.0f;
+        block_counts[k] = 0;
+    }
+
+    const ulong bytes_per_image = image.pixels_per_image * 2 * NUM_BYTES;
+    for (uint i = 0; i < image.num_times; ++i) {
+#pragma clang loop unroll(full)
+        for (int k = 0; k < KB_TRAJECTORY_BLOCK; ++k) {
+            const int2 pos = start + offsets[k];
+            // Casting to unsigned makes negative positions fail the same test.
+            if (uint(pos.x) >= image.width || uint(pos.y) >= image.height) continue;
+            const float2 vals = read_psi_phi(image, psi_phi, ulong(uint(pos.y)) * image.width + uint(pos.x));
+            if (pixel_valid(vals.x) && pixel_valid(vals.y)) {
+                block_sums[k] += vals;
+                ++block_counts[k];
+            }
+        }
+        offsets += KB_TRAJECTORY_BLOCK;
+        psi_phi += bytes_per_image;
+    }
+
+#pragma clang loop unroll(full)
+    for (int k = 0; k < KB_TRAJECTORY_BLOCK; ++k) {
+        sums[k] = block_sums[k];
+        counts[k] = block_counts[k];
+    }
+}
+
+/*
  * Evaluate a batch of trajectories from each starting pixel in a band of rows, and merge them
  * into the sorted list of the best results for that pixel. One thread per starting pixel. The
  * host calls this repeatedly until all of the trajectories and rows are done.
  *
- * offsets[t * num_times + i] is the (x, y) pixel offset of trajectory t from its start at time i.
+ * The offsets are the (x, y) distance in pixels of each trajectory from its start at each time. They
+ * are stored in blocks of KB_TRAJECTORY_BLOCK trajectories, and in a block all of the ones for
+ * the first time come first. The last block is padded with offsets that are out of bounds.
  */
 kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]],
                                 device const uchar* psi_phi [[buffer(1)]],
@@ -260,24 +303,16 @@ kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]]
     // The list is sorted, so a trajectory has to beat the last entry to be added.
     float worst_lh = best[num_results - 1].lh;
 
-    for (uint t = 0; t < params.num_trajectories; ++t, offsets += params.image.num_times) {
-        float psi_sum = 0.0f;
-        float phi_sum = 0.0f;
-        int num_seen = 0;
-        ulong image_start = 0;
-        for (uint i = 0; i < params.image.num_times; ++i, image_start += params.image.pixels_per_image) {
-            const int2 pos = start + offsets[i];
-            // Casting to unsigned makes negative positions fail the same test.
-            if (uint(pos.x) >= params.image.width || uint(pos.y) >= params.image.height) continue;
-            const float2 vals =
-                    read_psi_phi(params.image, psi_phi, image_start + ulong(pos.y) * params.image.width + ulong(pos.x));
-            if (pixel_valid(vals.x) && pixel_valid(vals.y)) {
-                psi_sum += vals.x;
-                phi_sum += vals.y;
-                ++num_seen;
-            }
-        }
+    float2 sums[KB_TRAJECTORY_BLOCK];
+    int counts[KB_TRAJECTORY_BLOCK];
 
+    for (uint t = 0; t < params.num_trajectories; ++t) {
+        const uint k = t % KB_TRAJECTORY_BLOCK;
+        device const int2* block_offsets = offsets + ulong(t - k) * params.image.num_times;
+        if (k == 0) sum_trajectory_block(params.image, psi_phi, block_offsets, start, sums, counts);
+        const float psi_sum = sums[k].x;
+        const float phi_sum = sums[k].y;
+        const int num_seen = counts[k];
         if (num_seen < params.min_observations) continue;
 
         Trajectory trj;
@@ -291,7 +326,7 @@ kernel void search_trajectories(constant MetalSearchParams& params [[buffer(0)]]
 
         if (DO_SIGMAG) {
             if (trj.lh < params.min_lh) continue;
-            apply_sigmag_filter(params, psi_phi, offsets, trj);
+            apply_sigmag_filter(params, psi_phi, block_offsets + k, trj);
             if (trj.lh < params.min_lh) continue;
         }
 
